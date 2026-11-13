@@ -14,8 +14,8 @@ android {
         minSdk = 30
         //noinspection EditedTargetSdkVersion
         targetSdk = 37
-        versionCode = 8
-        versionName = "3.2.5"
+        versionCode = 9
+        versionName = "3.3.0"
     }
 
     buildTypes {

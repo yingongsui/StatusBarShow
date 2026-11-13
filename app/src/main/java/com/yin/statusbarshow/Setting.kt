@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,15 +26,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeveloperBoard
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.ImportExport
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -54,6 +59,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yin.statusbarshow.service.CPUMEMNotiService
 import com.yin.statusbarshow.service.NetService
 import com.yin.statusbarshow.ui.theme.AppCurveColors
@@ -65,15 +73,37 @@ fun SettingsScreen() {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("MyPrefs", Context.MODE_PRIVATE) }
     val isDark = appThemeMode.intValue == 0
-    val cardBg = if (isDark) Color.Black else Color.White
+    val cardBg = if (isDark) Color(0xFF0E0E10) else Color(0xFFFBFBFD)
+    val cardBorder = Color.Gray.copy(alpha = 0.45f)
+    val dividerColor = Color.Gray.copy(alpha = 0.3f)
 
     val appVersion = remember(context) {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "3.2.5"
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "3.3.0"
     }
 
     var showDialog by remember { mutableStateOf(value = false) }
     var cpuselected by remember { mutableIntStateOf(CPUNotiType) }
     var memselected by remember { mutableIntStateOf(MEMNotiType) }
+    var linkOpenerChecked by remember { mutableStateOf(LinkOpenerState) }
+    var isDefaultBrowser by remember { mutableStateOf(MyFunction.isDefaultBrowser(context)) }
+    val defaultBrowserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        isDefaultBrowser = MyFunction.isDefaultBrowser(context)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isDefaultBrowser = MyFunction.isDefaultBrowser(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val fwSizeOptions = remember { arrayOf("5%", "7.5%", "10%", "12.5%", "15%") }
     val cpuNotiOptions = remember { arrayOf("Norm-Usage", "Usage") }
@@ -82,27 +112,29 @@ fun SettingsScreen() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(start = 10.dp, end = 10.dp, top = 20.dp),
+            .padding(horizontal = 16.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Top,
             modifier = Modifier
-                .padding(top = 10.dp)
+                .widthIn(max = 760.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
+                .padding(top = 8.dp, bottom = 24.dp),
         ) {
             Text(
                 text = "Setting",
-                fontSize = 25.sp,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp),
             )
 
-            SettingCard(title = "Appearance", cardBg = cardBg) {
+            SettingCard(title = "Appearance", cardBg = cardBg, borderColor = cardBorder, dividerColor = dividerColor) {
                 ThemeSwatchRow(
                     title = "Theme",
                     selectedIndex = appThemeMode.intValue,
@@ -110,7 +142,7 @@ fun SettingsScreen() {
                     appThemeMode.intValue = mode
                     prefs.edit { putInt("AppThemeMode", mode) }
                 }
-                HorizontalDivider(Modifier, DividerDefaults.Thickness, DividerDefaults.color)
+                HorizontalDivider(color = dividerColor)
                 ColorPickerRow(
                     title = "Main Color",
                     colors = AppCurveColors,
@@ -119,7 +151,7 @@ fun SettingsScreen() {
                     appCurveColor1.intValue = colorIdx
                     prefs.edit { putInt("AppCurveColor", colorIdx) }
                 }
-                HorizontalDivider(Modifier, DividerDefaults.Thickness, DividerDefaults.color)
+                HorizontalDivider(color = dividerColor)
                 ColorPickerRow(
                     title = "Sub Color",
                     colors = AppCurveColors,
@@ -128,7 +160,7 @@ fun SettingsScreen() {
                     appCurveColor2.intValue = colorIdx
                     prefs.edit { putInt("AppCurveColor2", colorIdx) }
                 }
-                HorizontalDivider(Modifier, DividerDefaults.Thickness, DividerDefaults.color)
+                HorizontalDivider(color = dividerColor)
                 OptionSwatchRow(
                     icon = Icons.Default.OpenWith,
                     title = "FW Size",
@@ -140,7 +172,7 @@ fun SettingsScreen() {
                 }
             }
 
-            SettingCard(title = "Monitor Setting", cardBg = cardBg) {
+            SettingCard(title = "Monitor Setting", cardBg = cardBg, borderColor = cardBorder, dividerColor = dividerColor) {
                 MonitorControlGroup(
                     context = context,
                     prefs = prefs,
@@ -159,9 +191,8 @@ fun SettingsScreen() {
                         NETNotiState = noti
                         NetFloatingState = floating
                     },
-                    onSamplingUpdated = { netsamplingtime = it },
-                )
-                HorizontalDivider(Modifier, DividerDefaults.Thickness, DividerDefaults.color)
+                ) { netsamplingtime = it }
+                HorizontalDivider(color = dividerColor)
                 MonitorControlGroup(
                     context = context,
                     prefs = prefs,
@@ -180,11 +211,10 @@ fun SettingsScreen() {
                         CMNotiState = noti
                         CMFloatingState = floating
                     },
-                    onSamplingUpdated = { cmsamplingtime = it },
-                )
+                ) { cmsamplingtime = it }
             }
 
-            SettingCard(title = "Notification Setting", cardBg = cardBg) {
+            SettingCard(title = "Notification Setting", cardBg = cardBg, borderColor = cardBorder, dividerColor = dividerColor) {
                 OptionSwatchRow(
                     icon = Icons.Default.Extension,
                     title = "CPU",
@@ -195,7 +225,7 @@ fun SettingsScreen() {
                     CPUNotiType = idx
                     prefs.edit { putInt("CPUNotiType", idx) }
                 }
-                HorizontalDivider(Modifier, DividerDefaults.Thickness, DividerDefaults.color)
+                HorizontalDivider(color = dividerColor)
                 OptionSwatchRow(
                     icon = Icons.Default.Extension,
                     title = "MEM",
@@ -206,23 +236,88 @@ fun SettingsScreen() {
                     MEMNotiType = idx
                     prefs.edit { putInt("MEMNotiType", idx) }
                 }
-                HorizontalDivider(Modifier, DividerDefaults.Thickness, DividerDefaults.color)
+            }
+
+            SettingCard(title = "Link Opener", cardBg = cardBg, borderColor = cardBorder, dividerColor = dividerColor) {
+                SettingItem(
+                    icon = Icons.Default.OpenInBrowser,
+                    title = "Link Opener",
+                    subtitle = when {
+                        !linkOpenerChecked -> "Show browser chooser when opening links"
+                        isDefaultBrowser -> "Active · Set as default browser"
+                        else -> "Enabled · Tap below to set as default"
+                    },
+                    switchScale = 1.2f,
+                    switchState = linkOpenerChecked,
+                ) { enabled ->
+                    linkOpenerChecked = enabled
+                    LinkOpenerState = enabled
+                    prefs.edit { putBoolean("LinkOpenerState", enabled) }
+                    MyFunction.syncLinkOpenerComponent(context, enabled)
+                    if (enabled) {
+                        val nowDefault = MyFunction.isDefaultBrowser(context)
+                        isDefaultBrowser = nowDefault
+                        if (!nowDefault) {
+                            runCatching {
+                                defaultBrowserLauncher.launch(MyFunction.createDefaultBrowserRequestIntent(context))
+                            }.onFailure {
+                                runCatching {
+                                    defaultBrowserLauncher.launch(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                                }
+                            }
+                        }
+                    } else {
+                        isDefaultBrowser = false
+                    }
+                }
+
+                if (linkOpenerChecked) {
+                    HorizontalDivider(color = dividerColor)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                val targetIntent = if (isDefaultBrowser) {
+                                    Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                                } else {
+                                    MyFunction.createDefaultBrowserRequestIntent(context)
+                                }
+                                runCatching {
+                                    defaultBrowserLauncher.launch(targetIntent)
+                                }.onFailure {
+                                    runCatching {
+                                        defaultBrowserLauncher.launch(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                                    }
+                                }
+                            },
+                    ) {
+                        SettingItem(
+                            icon = Icons.Default.Language,
+                            title = "Default Browser",
+                            subtitle = if (isDefaultBrowser) {
+                                "StatusBarShow is default · Tap to manage"
+                            } else {
+                                "Not set as default · Tap to set"
+                            },
+                        )
+                    }
+                }
             }
 
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 24.dp)
+                    .padding(top = 18.dp)
                     .clickable { showDialog = true },
                 colors = CardDefaults.cardColors(containerColor = cardBg),
-                border = BorderStroke(1.dp, Color.Gray),
-                shape = RoundedCornerShape(12.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+                border = BorderStroke(1.dp, cardBorder),
+                shape = RoundedCornerShape(14.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
             ) {
                 Text(
                     text = "About",
-                    modifier = Modifier.padding(16.dp),
-                    fontSize = 30.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                 )
@@ -232,11 +327,10 @@ fun SettingsScreen() {
                 AboutDialog(
                     versionName = appVersion,
                     onDismiss = { showDialog = false },
-                    onOpenGithub = {
-                        val githubUri = "https://github.com/yingongsui/StatusBarShow".toUri()
-                        context.startActivity(Intent(Intent.ACTION_VIEW, githubUri))
-                    },
-                )
+                ) {
+                    val githubUri = "https://github.com/yingongsui/StatusBarShow".toUri()
+                    context.startActivity(Intent(Intent.ACTION_VIEW, githubUri))
+                }
             }
         }
     }
@@ -246,25 +340,27 @@ fun SettingsScreen() {
 private fun SettingCard(
     title: String,
     cardBg: Color,
+    borderColor: Color,
+    dividerColor: Color,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 24.dp),
+            .padding(top = 18.dp),
         colors = CardDefaults.cardColors(containerColor = cardBg),
-        border = BorderStroke(1.dp, Color.Gray),
-        shape = RoundedCornerShape(12.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+        border = BorderStroke(1.dp, borderColor),
+        shape = RoundedCornerShape(14.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
     ) {
         Text(
             text = title,
-            modifier = Modifier.padding(16.dp),
-            fontSize = 30.sp,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
         )
-        HorizontalDivider(Modifier, DividerDefaults.Thickness, DividerDefaults.color)
+        HorizontalDivider(color = dividerColor)
         content()
     }
 }
@@ -297,26 +393,25 @@ private fun MonitorControlGroup(
         subtitle = monitorSubtitle,
         switchScale = 1.2f,
         switchState = monitorChecked,
-        onSwitchChange = { enabled ->
-            monitorChecked = enabled
-            if (enabled) {
-                val notiActive = !floatingChecked
-                onStatesUpdated(notiActive, floatingChecked)
-                prefs.edit { putBoolean(notiPrefKey, notiActive) }
-                context.startForegroundService(Intent(context, serviceClass))
-                Toast.makeText(context, "Start Service", Toast.LENGTH_SHORT).show()
-            } else {
-                floatingChecked = false
-                onStatesUpdated(false, false)
-                prefs.edit {
-                    putBoolean(floatingPrefKey, false)
-                    putBoolean(notiPrefKey, false)
-                }
-                context.stopService(Intent(context, serviceClass))
-                Toast.makeText(context, "Stop Service", Toast.LENGTH_SHORT).show()
+    ) { enabled ->
+        monitorChecked = enabled
+        if (enabled) {
+            val notiActive = !floatingChecked
+            onStatesUpdated(notiActive, floatingChecked)
+            prefs.edit { putBoolean(notiPrefKey, notiActive) }
+            context.startForegroundService(Intent(context, serviceClass))
+            Toast.makeText(context, "Start Service", Toast.LENGTH_SHORT).show()
+        } else {
+            floatingChecked = false
+            onStatesUpdated(false, false)
+            prefs.edit {
+                putBoolean(floatingPrefKey, false)
+                putBoolean(notiPrefKey, false)
             }
-        },
-    )
+            context.stopService(Intent(context, serviceClass))
+            Toast.makeText(context, "Stop Service", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     SettingItem(
         icon = Icons.Default.OpenWith,
@@ -325,25 +420,24 @@ private fun MonitorControlGroup(
         switchScale = 1.2f,
         switchState = floatingChecked,
         enabled = monitorChecked,
-        onSwitchChange = { enabled ->
-            if (enabled && !Settings.canDrawOverlays(context)) {
-                Toast.makeText(context, "Please grant overlay permission", Toast.LENGTH_SHORT).show()
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    "package:${context.packageName}".toUri(),
-                )
-                context.startActivity(intent)
-            } else {
-                floatingChecked = enabled
-                onStatesUpdated(!enabled, enabled)
-                prefs.edit {
-                    putBoolean(floatingPrefKey, enabled)
-                    putBoolean(notiPrefKey, !enabled)
-                }
-                context.startForegroundService(Intent(context, serviceClass))
+    ) { enabled ->
+        if (enabled && !Settings.canDrawOverlays(context)) {
+            Toast.makeText(context, "Please grant overlay permission", Toast.LENGTH_SHORT).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                "package:${context.packageName}".toUri(),
+            )
+            context.startActivity(intent)
+        } else {
+            floatingChecked = enabled
+            onStatesUpdated(!enabled, enabled)
+            prefs.edit {
+                putBoolean(floatingPrefKey, enabled)
+                putBoolean(notiPrefKey, !enabled)
             }
-        },
-    )
+            context.startForegroundService(Intent(context, serviceClass))
+        }
+    }
 
     ValueSliderBar(
         title = "Sampling Rate",
@@ -358,7 +452,7 @@ private fun MonitorControlGroup(
         },
         valueRange = 500f..3000f,
         unit = "ms",
-        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp),
     )
 }
 

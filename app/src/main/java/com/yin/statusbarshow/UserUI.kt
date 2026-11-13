@@ -1,6 +1,5 @@
 package com.yin.statusbarshow
 
-import android.annotation.SuppressLint
 import android.content.Context.MODE_PRIVATE
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
@@ -10,16 +9,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Brightness4
@@ -32,10 +35,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,14 +55,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -69,6 +77,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -85,67 +94,120 @@ import kotlin.time.Duration.Companion.milliseconds
 
 sealed class Screen(val route: String, val label: String, val icon: ImageVector) {
     data object Home : Screen("home", "Home", Icons.Default.Home)
-    data object Profile : Screen("profile", "Information", Icons.Default.Info)
+    data object Profile : Screen("profile", "Info", Icons.Default.Info)
     data object Settings : Screen("settings", "Settings", Icons.Default.Settings)
 }
 
-@SuppressLint("ConfigurationScreenWidthHeight")
 @Composable
 fun MainScreen() {
     val navController = rememberNavController()
     val items = remember { listOf(Screen.Home, Screen.Profile, Screen.Settings) }
-    val isSmallWindow = LocalConfiguration.current.screenHeightDp < 400
 
-    Scaffold(
-        bottomBar = {
-            if (!isSmallWindow) {
-                NavigationBar {
-                    val backStackEntry by navController.currentBackStackEntryAsState()
-                    val currentRoute = backStackEntry?.destination?.route
-                    val selectedContentColor = MaterialTheme.colorScheme.onSurface
-                    val indicatorTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isTinyWindow = (maxWidth < 300.dp) && (maxHeight < 300.dp)
+        val useNavRail = !isTinyWindow && ((maxWidth >= 600.dp) || (maxHeight < 480.dp))
 
-                    items.forEach { screen ->
-                        NavigationBarItem(
-                            icon = { Icon(screen.icon, contentDescription = screen.label) },
-                            label = { Text(screen.label) },
-                            selected = currentRoute == screen.route,
-                            onClick = {
-                                if (currentRoute != screen.route) {
-                                    navController.navigate(screen.route) {
-                                        popUpTo(navController.graph.startDestinationId) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = selectedContentColor,
-                                unselectedIconColor = Color.Gray,
-                                selectedTextColor = selectedContentColor,
-                                indicatorColor = indicatorTint,
-                            ),
-                        )
+        val backStackEntry by navController.currentBackStackEntryAsState()
+        val currentRoute = backStackEntry?.destination?.route
+        val selectedContentColor = MaterialTheme.colorScheme.onSurface
+        val indicatorTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+
+        fun navigateTo(route: String) {
+            if (currentRoute != route) {
+                navController.navigate(route) {
+                    popUpTo(navController.graph.startDestinationId) {
+                        saveState = true
                     }
+                    launchSingleTop = true
+                    restoreState = true
                 }
             }
-        },
-    ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = Screen.Home.route,
-            modifier = Modifier.padding(innerPadding),
-        ) {
-            composable(Screen.Home.route) { HomeScreen() }
-            composable(Screen.Profile.route) { InformationScreen() }
-            composable(Screen.Settings.route) { SettingsScreen() }
+        }
+
+        Scaffold(
+            bottomBar = {
+                if (!isTinyWindow && !useNavRail) {
+                    NavigationBar {
+                        items.forEach { screen ->
+                            NavigationBarItem(
+                                icon = { Icon(screen.icon, contentDescription = screen.label) },
+                                label = { Text(screen.label) },
+                                selected = currentRoute == screen.route,
+                                onClick = { navigateTo(screen.route) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = selectedContentColor,
+                                    unselectedIconColor = Color.Gray,
+                                    selectedTextColor = selectedContentColor,
+                                    indicatorColor = indicatorTint,
+                                ),
+                            )
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            if (useNavRail) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ) {
+                        Spacer(modifier = Modifier.weight(1f))
+                        items.forEach { screen ->
+                            NavigationRailItem(
+                                icon = { Icon(screen.icon, contentDescription = screen.label) },
+                                label = { Text(screen.label, fontSize = 11.sp) },
+                                selected = currentRoute == screen.route,
+                                onClick = { navigateTo(screen.route) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = selectedContentColor,
+                                    unselectedIconColor = Color.Gray,
+                                    selectedTextColor = selectedContentColor,
+                                    indicatorColor = indicatorTint,
+                                ),
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    VerticalDivider(color = Color.Gray.copy(alpha = 0.25f))
+                    AppNavHost(
+                        navController = navController,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+            } else {
+                AppNavHost(
+                    navController = navController,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                )
+            }
         }
     }
 }
 
-@SuppressLint("MutableCollectionMutableState", "ConfigurationScreenWidthHeight")
+@Composable
+private fun AppNavHost(
+    navController: NavHostController,
+    modifier: Modifier = Modifier,
+) {
+    NavHost(
+        navController = navController,
+        startDestination = Screen.Home.route,
+        modifier = modifier,
+    ) {
+        composable(Screen.Home.route) { HomeScreen() }
+        composable(Screen.Profile.route) { InformationScreen() }
+        composable(Screen.Settings.route) { SettingsScreen() }
+    }
+}
+
 @Composable
 fun UsageGraph(
     name: String,
@@ -157,7 +219,6 @@ fun UsageGraph(
 ) {
     val textMeasurer = rememberTextMeasurer()
     val context = LocalContext.current
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
     val prefs = remember(context) { context.getSharedPreferences("MyPrefs", MODE_PRIVATE) }
 
     val color1 = AppCurveColors.getOrElse(appCurveColor1.intValue) { DodgerBlue }
@@ -168,7 +229,20 @@ fun UsageGraph(
     var historyON by remember(name) { mutableStateOf(prefs.getBoolean("${name}_HIS_ON", false)) }
 
     val path = remember(linenum) { Array(linenum) { Path() } }
-    val curveStroke = remember { Stroke(width = 5f, cap = StrokeCap.Round) }
+    val fillPath = remember { Path() }
+    val curveStroke = remember {
+        Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    }
+    val axisTextStyle = remember {
+        TextStyle(fontSize = 10.sp, color = Color.Gray, fontFamily = FontFamily.Monospace)
+    }
+    val tickTextStyle = remember {
+        TextStyle(fontSize = 9.sp, color = Color.Gray, fontFamily = FontFamily.Monospace)
+    }
+    val surfaceTint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.03f)
+    val borderColor = Color.Gray.copy(alpha = 0.28f)
+    val gridColor = Color.Gray.copy(alpha = 0.16f)
+    val graphShape = remember { RoundedCornerShape(10.dp) }
 
     var points by remember(name, linenum, pointNum) {
         mutableStateOf(
@@ -259,11 +333,16 @@ fun UsageGraph(
         }
     }
 
+    val heightDp = with(LocalDensity.current) { height.coerceAtLeast(1).toDp() }
+
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(with(LocalDensity.current) { height.toDp() })
-            .padding(10.dp)
+            .height(heightDp)
+            .padding(vertical = if (axisON) 6.dp else 4.dp, horizontal = if (axisON) 2.dp else 3.dp)
+            .clip(graphShape)
+            .background(surfaceTint)
+            .border(1.dp, borderColor, graphShape)
             .pointerInput(name, linenum, pointNum) {
                 detectTapGestures(
                     onLongPress = { toggleHistory() },
@@ -273,18 +352,19 @@ fun UsageGraph(
     ) {
         if ((size.width <= 0f) || (size.height <= 0f)) return@Canvas
 
-        val originX = if (axisON) size.width / 20f else 5f
-        val endY = if (axisON) size.height / 20f else 5f
-        val originY = size.height - endY
-        val endX = size.width - originX
+        val originX = if (axisON) 30.dp.toPx() else 6.dp.toPx()
+        val endX = size.width - (if (axisON) 10.dp.toPx() else 6.dp.toPx())
+        val endY = if (axisON) 20.dp.toPx() else 6.dp.toPx()
+        val originY = size.height - (if (axisON) 10.dp.toPx() else 6.dp.toPx())
+        if ((endX <= originX) || (originY <= endY)) return@Canvas
 
         val xscale = (endX - originX) / pointNum
         val yscale = (originY - endY) / 10f
 
-        drawLine(color = Color.Gray, start = Offset(originX, originY), end = Offset(endX, originY), strokeWidth = 2f, cap = StrokeCap.Round)
-        drawLine(color = Color.Gray, start = Offset(originX, endY), end = Offset(endX, endY), strokeWidth = 2f, cap = StrokeCap.Round)
-        drawLine(color = Color.Gray, start = Offset(originX, originY), end = Offset(originX, endY), strokeWidth = 2f, cap = StrokeCap.Round)
-        drawLine(color = Color.Gray, start = Offset(endX, originY), end = Offset(endX, endY), strokeWidth = 2f, cap = StrokeCap.Round)
+        drawLine(color = borderColor, start = Offset(originX, originY), end = Offset(endX, originY), strokeWidth = 2f, cap = StrokeCap.Round)
+        drawLine(color = borderColor, start = Offset(originX, endY), end = Offset(endX, endY), strokeWidth = 2f, cap = StrokeCap.Round)
+        drawLine(color = borderColor, start = Offset(originX, originY), end = Offset(originX, endY), strokeWidth = 2f, cap = StrokeCap.Round)
+        drawLine(color = borderColor, start = Offset(endX, originY), end = Offset(endX, endY), strokeWidth = 2f, cap = StrokeCap.Round)
 
         val isNet = (type == "N")
         val maxVal = if (isNet) {
@@ -311,16 +391,22 @@ fun UsageGraph(
         }
 
         if (!axisON) {
-            val dynamicDivisor = if (screenWidthDp >= 600) 20f else 30f
-            val labelFontSize = (height / dynamicDivisor).coerceAtLeast(1f)
-            drawText(
-                textMeasurer,
-                name,
-                Offset((endX / 10f) * 2.5f, (originY / 10f) * 3f),
-                TextStyle(
+            val minDimDp = minOf(size.width, size.height).toDp().value
+            val labelFontSize = (minDimDp * 0.145f).coerceIn(8.5f, 15f)
+            val labelLayout = textMeasurer.measure(
+                text = name,
+                style = TextStyle(
                     fontSize = labelFontSize.sp,
-                    color = Color.Gray.copy(alpha = 0.3f),
+                    color = Color.Gray.copy(alpha = 0.45f),
                     fontFamily = FontFamily.Monospace,
+                    textAlign = TextAlign.Center,
+                ),
+            )
+            drawText(
+                textLayoutResult = labelLayout,
+                topLeft = Offset(
+                    x = originX + ((endX - originX - labelLayout.size.width) / 2f),
+                    y = endY + ((originY - endY - labelLayout.size.height) / 2f),
                 ),
             )
         } else {
@@ -329,24 +415,51 @@ fun UsageGraph(
             } else {
                 "(%)"
             }
+            val unitLayout = textMeasurer.measure(unitText, style = axisTextStyle)
             drawText(
-                textMeasurer,
-                unitText,
-                Offset(originX, endY - (size.height / 15f)),
-                TextStyle(fontSize = 10.sp, color = Color.Gray),
+                textLayoutResult = unitLayout,
+                topLeft = Offset(originX, ((endY - unitLayout.size.height) / 2f).coerceAtLeast(2f)),
             )
+
+            val latestText = when (type) {
+                "C" -> "${points[0][pointNum].roundToInt()}%"
+                "M" -> "${points[0][pointNum].roundToInt()}%"
+                "N" -> {
+                    val rx = points[0][pointNum]
+                    val tx = if (linenum > 1) points[1][pointNum] else 0f
+                    "↓${formatNetRate(rx)}  ↑${formatNetRate(tx)}"
+                }
+                else -> ""
+            }
+            if (latestText.isNotEmpty()) {
+                val liveStyle = axisTextStyle.copy(
+                    color = paintColor[0],
+                    fontWeight = FontWeight.Bold,
+                )
+                val liveLayout = textMeasurer.measure(latestText, style = liveStyle)
+                drawText(
+                    textLayoutResult = liveLayout,
+                    topLeft = Offset(
+                        x = (endX - liveLayout.size.width).coerceAtLeast(originX),
+                        y = ((endY - liveLayout.size.height) / 2f).coerceAtLeast(2f),
+                    ),
+                )
+            }
         }
 
         for (i in 0..pointNum) {
             val x = originX + (i * xscale)
-            drawLine(color = Color.Gray, start = Offset(x, originY - 5f), end = Offset(x, originY + 5f), strokeWidth = 2f, cap = StrokeCap.Round)
-            drawLine(color = Color.Gray, start = Offset(x, endY - 5f), end = Offset(x, endY + 5f), strokeWidth = 2f, cap = StrokeCap.Round)
+            drawLine(color = borderColor, start = Offset(x, originY - 3f), end = Offset(x, originY + 3f), strokeWidth = 1.5f)
+            drawLine(color = borderColor, start = Offset(x, endY - 3f), end = Offset(x, endY + 3f), strokeWidth = 1.5f)
         }
 
         for (i in 0..10) {
             val y = originY - (i * yscale)
-            drawLine(color = Color.Gray, start = Offset(originX - 5f, y), end = Offset(originX + 5f, y), strokeWidth = 2f, cap = StrokeCap.Round)
-            drawLine(color = Color.Gray, start = Offset(endX - 5f, y), end = Offset(endX + 5f, y), strokeWidth = 2f, cap = StrokeCap.Round)
+            if (axisON && ((i % 2) == 0) && (i >= 2) && (i <= 8)) {
+                drawLine(color = gridColor, start = Offset(originX, y), end = Offset(endX, y), strokeWidth = 1.5f)
+            }
+            drawLine(color = borderColor, start = Offset(originX - 3f, y), end = Offset(originX + 3f, y), strokeWidth = 1.5f)
+            drawLine(color = borderColor, start = Offset(endX - 3f, y), end = Offset(endX + 3f, y), strokeWidth = 1.5f)
 
             if (((i % 2) == 0) && axisON) {
                 val labelText = if (isNet) {
@@ -359,11 +472,13 @@ fun UsageGraph(
                 } else {
                     (i * 10).toString()
                 }
+                val tickLayout = textMeasurer.measure(labelText, style = tickTextStyle)
                 drawText(
-                    textMeasurer = textMeasurer,
-                    text = labelText,
-                    topLeft = Offset(0f, y - 15f),
-                    style = TextStyle(fontSize = 9.sp, color = Color.Gray),
+                    textLayoutResult = tickLayout,
+                    topLeft = Offset(
+                        x = (originX - tickLayout.size.width - 4.dp.toPx()).coerceAtLeast(2f),
+                        y = y - (tickLayout.size.height / 2f),
+                    ),
                 )
             }
         }
@@ -382,14 +497,37 @@ fun UsageGraph(
                     originY - (normVal * spanY),
                 )
             }
+            val lineColor = paintColor[if (coreIndex != null) linetype else itIdx]
+            if (itIdx == 0) {
+                fillPath.reset()
+                fillPath.addPath(currentPath)
+                fillPath.lineTo(endX, originY)
+                fillPath.lineTo(originX, originY)
+                fillPath.close()
+                drawPath(
+                    path = fillPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(lineColor.copy(alpha = 0.2f), Color.Transparent),
+                        startY = endY,
+                        endY = originY,
+                    ),
+                )
+            }
             drawPath(
                 path = currentPath,
-                color = paintColor[if (coreIndex != null) linetype else itIdx],
+                color = lineColor,
                 style = curveStroke,
             )
         }
     }
 }
+
+private fun formatNetRate(kbPerSec: Float): String =
+    if (kbPerSec >= 1024f) {
+        String.format(Locale.US, "%.1fM", kbPerSec / 1024f)
+    } else {
+        String.format(Locale.US, "%.0fK", kbPerSec)
+    }
 
 @Composable
 fun SettingItem(
@@ -407,27 +545,34 @@ fun SettingItem(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(30.dp))
+        Icon(icon, contentDescription = null, modifier = Modifier.size(26.dp))
 
-        Spacer(modifier = Modifier.width(16.dp))
+        Spacer(modifier = Modifier.width(14.dp))
 
         Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, fontSize = 18.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+            )
             subtitle?.let {
                 Text(
                     text = it,
-                    fontSize = 15.sp,
+                    fontSize = 13.sp,
                     color = Color.Gray,
-                    overflow = TextOverflow.Clip,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 2,
                     fontFamily = FontFamily.Monospace,
                 )
             }
         }
 
-        if (onSwitchChange != null) {
+        onSwitchChange?.let { onChange ->
+            Spacer(modifier = Modifier.width(8.dp))
             Switch(
                 checked = switchState,
-                onCheckedChange = onSwitchChange,
+                onCheckedChange = onChange,
                 enabled = enabled,
                 modifier = Modifier.scale(switchScale),
             )
@@ -435,37 +580,66 @@ fun SettingItem(
     }
 }
 
-@SuppressLint("ConfigurationScreenWidthHeight")
 @Composable
 private fun LabeledSettingRow(
     icon: ImageVector,
     title: String,
     content: @Composable RowScope.() -> Unit,
 ) {
-    Row(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 18.sp,
-            maxLines = 2,
-            softWrap = true,
-            modifier = Modifier.width(LocalConfiguration.current.screenWidthDp.dp * 0.15f),
-        )
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-            content = content,
-        )
+        if (maxWidth < 460.dp) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(min = 110.dp, max = 148.dp),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content,
+                )
+            }
+        }
     }
 }
 
@@ -484,11 +658,12 @@ fun ColorPickerRow(
             val isSelected = (index == selectedIndex)
             Box(
                 modifier = Modifier
-                    .size(40.dp, 28.dp)
+                    .weight(1f)
+                    .height(30.dp)
                     .clip(swatchShape)
                     .background(color)
                     .border(
-                        width = if (isSelected) 3.dp else 2.dp,
+                        width = if (isSelected) 3.dp else 1.5.dp,
                         color = if (isSelected) activeBorderColor else Color.Gray,
                         shape = swatchShape,
                     )
@@ -516,12 +691,11 @@ fun ThemeSwatchRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 4.dp)
-                    .height(36.dp)
+                    .height(34.dp)
                     .clip(itemShape)
                     .background(innerBg)
                     .border(
-                        width = if (isSelected) 4.dp else 2.dp,
+                        width = if (isSelected) 3.dp else 1.5.dp,
                         color = if (isSelected) activeBorderColor else Color.Gray,
                         shape = itemShape,
                     )
@@ -530,7 +704,7 @@ fun ThemeSwatchRow(
             ) {
                 Text(
                     text = name,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     color = textColor,
@@ -564,12 +738,11 @@ fun OptionSwatchRow(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 4.dp)
-                    .height(28.dp)
+                    .height(30.dp)
                     .clip(optionShape)
                     .background(if (isSelected) activeColor else Color.Transparent)
                     .border(
-                        width = if (isSelected) 3.dp else 2.dp,
+                        width = if (isSelected) 2.5.dp else 1.5.dp,
                         color = if (isSelected) activeColor else Color.Gray,
                         shape = optionShape,
                     )
@@ -578,12 +751,13 @@ fun OptionSwatchRow(
             ) {
                 Text(
                     text = text,
-                    fontSize = 12.sp,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     color = if (isSelected) Color.White else Color.Gray,
                     maxLines = 1,
                     softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -607,8 +781,9 @@ fun ValueSliderBar(
         Column {
             Text(
                 text = title,
-                modifier = Modifier.padding(bottom = 16.dp),
-                fontSize = 20.sp,
+                modifier = Modifier.padding(bottom = 8.dp),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodyLarge,
             )
@@ -628,7 +803,7 @@ fun ValueSliderBar(
             Box(
                 modifier = Modifier
                     .offset {
-                        val badgeWidthPx = 42.dp.roundToPx()
+                        val badgeWidthPx = 54.dp.roundToPx()
                         val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start))
                             .coerceIn(0f, 1f)
                         val rawOffset = ((sliderWidthPx * fraction) - (badgeWidthPx / 2f)).roundToInt()
@@ -639,15 +814,16 @@ fun ValueSliderBar(
             ) {
                 Text(
                     text = "${value.roundToInt()}$unit",
-                    fontSize = 8.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     color = DeepSkyBlue,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .background(Color.Black, shape = pillShape)
+                        .background(Color(0xFF1C1C1E), shape = pillShape)
                         .border(1.dp, Color.Gray, shape = pillShape)
-                        .width(42.dp),
+                        .width(54.dp)
+                        .padding(vertical = 2.dp),
                 )
             }
         }

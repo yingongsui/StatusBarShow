@@ -6,12 +6,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.role.RoleManager
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Context.MODE_PRIVATE
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -23,6 +26,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,6 +38,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.edit
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.drawable.IconCompat
+import androidx.core.net.toUri
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -56,6 +61,7 @@ val netspeedTx = mutableFloatStateOf(0f)
 @Volatile var NETNotiState: Boolean = false
 @Volatile var NetFloatingState: Boolean = false
 @Volatile var CMFloatingState: Boolean = false
+@Volatile var LinkOpenerState: Boolean = false
 val CPUDrawState = mutableStateListOf<Boolean>()
 
 val appThemeMode = mutableIntStateOf(0)       // 0 = Dark, 1 = Light
@@ -89,6 +95,8 @@ object AppState {
         NETNotiState = prefs.getBoolean("NETNotiState", false)
         NetFloatingState = prefs.getBoolean("NetFloatingState", false)
         CMFloatingState = prefs.getBoolean("CMFloatingState", false)
+        LinkOpenerState = prefs.getBoolean("LinkOpenerState", false)
+        MyFunction.syncLinkOpenerComponent(appContext, LinkOpenerState)
 
         appThemeMode.intValue = prefs.getInt("AppThemeMode", 0)
         appCurveColor1.intValue = prefs.getInt("AppCurveColor", 0)
@@ -387,15 +395,17 @@ object MyFunction {
         }
     }
 
+    private fun isAsciiDigit(c: Char): Boolean = (c >= '0') && (c <= '9')
+
     private fun parseFirstLong(line: String): Long {
         val len = line.length
         var i = 0
-        while ((i < len) && (line[i] !in '0'..'9')) i++
+        while ((i < len) && !isAsciiDigit(line[i])) i++
         if (i >= len) return 0L
         var value = 0L
         while (i < len) {
             val c = line[i]
-            if (c in '0'..'9') {
+            if (isAsciiDigit(c)) {
                 value = (value * 10L) + (c - '0')
                 i++
             } else {
@@ -409,16 +419,16 @@ object MyFunction {
         val len = line.length
         var i = 0
         while ((i < len) && (line[i] <= ' ')) i++
-        if ((i >= len) || (line[i] !in '0'..'9')) return
+        if ((i >= len) || !isAsciiDigit(line[i])) return
         var freq = 0L
-        while ((i < len) && (line[i] in '0'..'9')) {
+        while ((i < len) && isAsciiDigit(line[i])) {
             freq = (freq * 10L) + (line[i] - '0')
             i++
         }
         while ((i < len) && (line[i] <= ' ')) i++
-        if ((i >= len) || (line[i] !in '0'..'9')) return
+        if ((i >= len) || !isAsciiDigit(line[i])) return
         var rawTime = 0L
-        while ((i < len) && (line[i] in '0'..'9')) {
+        while ((i < len) && isAsciiDigit(line[i])) {
             rawTime = (rawTime * 10L) + (line[i] - '0')
             i++
         }
@@ -540,6 +550,53 @@ object MyFunction {
             info.contains("kB", ignoreCase = true) -> parseFirstLong(info).toString()
             else -> info.trim().ifEmpty { "Unknown" }
         }
+    }
+
+    fun syncLinkOpenerComponent(context: Context, enabled: Boolean) {
+        val pm = context.packageManager
+        val componentName = ComponentName(context, LinkOpenerActivity::class.java)
+        val currentState = pm.getComponentEnabledSetting(componentName)
+        val alreadyDisabled = !enabled && (
+            (currentState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) ||
+                (currentState == PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
+            )
+        val alreadyEnabled = enabled && (currentState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED)
+        if (!alreadyDisabled && !alreadyEnabled) {
+            val desiredState = if (enabled) {
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            } else {
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            }
+            pm.setComponentEnabledSetting(componentName, desiredState, PackageManager.DONT_KILL_APP)
+        }
+    }
+
+    fun isDefaultBrowser(context: Context): Boolean {
+        val roleManager = context.getSystemService(RoleManager::class.java)
+        if (roleManager?.isRoleAvailable(RoleManager.ROLE_BROWSER) == true) {
+            return roleManager.isRoleHeld(RoleManager.ROLE_BROWSER)
+        }
+        val probeIntent = Intent(Intent.ACTION_VIEW, "https://example.com".toUri()).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.resolveActivity(
+                probeIntent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.resolveActivity(probeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        return resolved?.activityInfo?.packageName == context.packageName
+    }
+
+    fun createDefaultBrowserRequestIntent(context: Context): Intent {
+        val roleManager = context.getSystemService(RoleManager::class.java)
+        if (roleManager?.isRoleAvailable(RoleManager.ROLE_BROWSER) == true) {
+            return roleManager.createRequestRoleIntent(RoleManager.ROLE_BROWSER)
+        }
+        return Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
     }
 }
 

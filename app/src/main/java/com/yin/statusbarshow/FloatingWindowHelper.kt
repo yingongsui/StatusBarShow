@@ -58,6 +58,14 @@ class FloatingWindowHelper(
     var isShowing: Boolean = false
         private set
 
+    private fun currentSizePx(): Int {
+        val bounds = windowManager.currentWindowMetrics.bounds
+        val shortEdgePx = minOf(bounds.width(), bounds.height())
+        val sizePercents = floatArrayOf(0.05f, 0.075f, 0.10f, 0.125f, 0.15f)
+        val sizePercent = sizePercents.getOrElse(floatingSizeIndex.intValue) { 0.05f }
+        return (shortEdgePx * sizePercent).toInt().coerceAtLeast(80)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     fun show(values: Array<String>) {
         if (floatingView != null) {
@@ -66,8 +74,13 @@ class FloatingWindowHelper(
         }
         valuesState.value = values
 
-        val savedX = prefs.getInt("${prefKeyPrefix}X", prefs.getInt("FloatingX", 100))
-        val savedY = prefs.getInt("${prefKeyPrefix}Y", prefs.getInt("FloatingY", defaultY))
+        val bounds = windowManager.currentWindowMetrics.bounds
+        val shortEdgePx = minOf(bounds.width(), bounds.height())
+        val initSizePx = currentSizePx()
+        val maxX = (bounds.width() - initSizePx).coerceAtLeast(0)
+        val maxY = (bounds.height() - initSizePx).coerceAtLeast(0)
+        val savedX = prefs.getInt("${prefKeyPrefix}X", prefs.getInt("FloatingX", 100)).coerceIn(0, maxX)
+        val savedY = prefs.getInt("${prefKeyPrefix}Y", prefs.getInt("FloatingY", defaultY)).coerceIn(0, maxY)
 
         val layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -90,9 +103,6 @@ class FloatingWindowHelper(
         }
         lifecycleOwner = owner
 
-        val bounds = windowManager.currentWindowMetrics.bounds
-        val shortEdgePx = minOf(bounds.width(), bounds.height())
-
         val composeView = ComposeView(context).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
@@ -110,14 +120,13 @@ class FloatingWindowHelper(
                         modifier = Modifier
                             .size(sizeDp)
                             .clip(shape)
-                            .background(Color.Black.copy(alpha = 0.5f))
+                            .background(Color.Black.copy(alpha = 0.55f))
                             .border(1.dp, Color.Gray, shape)
                             .padding(1.dp),
                     ) {
                         Column(
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            // 主数字
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -143,7 +152,6 @@ class FloatingWindowHelper(
                                 )
                             }
 
-                            // 副数字
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -177,10 +185,16 @@ class FloatingWindowHelper(
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
+        var dragMaxX = maxX
+        var dragMaxY = maxY
 
         composeView.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    val curBounds = windowManager.currentWindowMetrics.bounds
+                    val curSizePx = currentSizePx()
+                    dragMaxX = (curBounds.width() - curSizePx).coerceAtLeast(0)
+                    dragMaxY = (curBounds.height() - curSizePx).coerceAtLeast(0)
                     initialX = params?.x ?: 0
                     initialY = params?.y ?: 0
                     initialTouchX = event.rawX
@@ -189,8 +203,8 @@ class FloatingWindowHelper(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     params?.let { lp ->
-                        lp.x = initialX + (event.rawX - initialTouchX).toInt()
-                        lp.y = initialY + (event.rawY - initialTouchY).toInt()
+                        lp.x = (initialX + (event.rawX - initialTouchX).toInt()).coerceIn(0, dragMaxX)
+                        lp.y = (initialY + (event.rawY - initialTouchY).toInt()).coerceIn(0, dragMaxY)
                         try {
                             windowManager.updateViewLayout(composeView, lp)
                         } catch (e: Exception) {
@@ -240,6 +254,7 @@ class FloatingWindowHelper(
             }
             lifecycleOwner = null
             try {
+                view.disposeComposition()
                 windowManager.removeView(view)
             } catch (e: Exception) {
                 LogUtils.e("FloatingWindowHelper", "Failed to remove floating view", e)
