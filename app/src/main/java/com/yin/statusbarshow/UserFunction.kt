@@ -786,7 +786,7 @@ object MyFunction {
 
     private fun isAsciiDigit(c: Char): Boolean = (c >= '0') && (c <= '9')
 
-    private fun parseFirstLong(line: String): Long = parseFirstLongOrNull(line) ?: 0L
+    fun parseFirstLong(line: String): Long = parseFirstLongOrNull(line) ?: 0L
 
     private fun parseFirstLongOrNull(line: String): Long? {
         val len = line.length
@@ -977,7 +977,6 @@ object MyFunction {
                 }
             }
 
-            info.contains("kB", ignoreCase = true) -> parseFirstLong(info).toString()
             else -> info.trim().ifEmpty { "Unknown" }
         }
     }

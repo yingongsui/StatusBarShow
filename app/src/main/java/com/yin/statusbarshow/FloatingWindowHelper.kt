@@ -247,8 +247,6 @@ class FloatingWindowHelper(
                         prefs.edit {
                             putInt("${prefKeyPrefix}X", lp.x)
                             putInt("${prefKeyPrefix}Y", lp.y)
-                            putInt("FloatingX", lp.x)
-                            putInt("FloatingY", lp.y)
                         }
                     }
                     true

@@ -39,7 +39,7 @@ fun InformationScreen() {
         }
     }
     val totalMemorySubtitle = remember(prefs) {
-        val rawKb = MyFunction.getCPUArch(prefs.getString("TotalMemory", "").orEmpty()).toLongOrNull() ?: 0L
+        val rawKb = MyFunction.parseFirstLong(prefs.getString("TotalMemory", "").orEmpty())
         val gb = rawKb.toFloat() / (1024f * 1024f)
         val mb = rawKb / 1024L
         String.format(Locale.US, "%.1f GB (%d MB)", gb, mb)

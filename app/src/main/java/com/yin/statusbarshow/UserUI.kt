@@ -84,7 +84,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.yin.statusbarshow.ui.theme.AppCurveColors
-import com.yin.statusbarshow.ui.theme.BlueViolet
 import com.yin.statusbarshow.ui.theme.DeepSkyBlue
 import com.yin.statusbarshow.ui.theme.DodgerBlue
 import com.yin.statusbarshow.ui.theme.ForestGreen
@@ -187,7 +186,7 @@ fun UsageGraph(
 
     val color1 = AppCurveColors.getOrElse(appCurveColor1.intValue) { DodgerBlue }
     val color2 = AppCurveColors.getOrElse(appCurveColor2.intValue) { ForestGreen }
-    val paintColor = remember(color1, color2) { arrayOf(color1, color2, BlueViolet) }
+    val paintColor = remember(color1, color2) { arrayOf(color1, color2) }
 
     val coreIndex = remember(type) { type.filter { it.isDigit() }.toIntOrNull() }
     val isSingleCore = coreIndex != null

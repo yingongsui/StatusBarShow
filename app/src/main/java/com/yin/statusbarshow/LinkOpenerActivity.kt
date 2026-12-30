@@ -405,23 +405,20 @@ private fun loadBrowserTargets(
         PackageManager.MATCH_ALL or
         PackageManager.GET_RESOLVED_FILTER
 
-    val httpIntent = Intent(Intent.ACTION_VIEW, "http://example.invalid/".toUri())
-        .addCategory(Intent.CATEGORY_BROWSABLE)
-    val httpsIntent = Intent(Intent.ACTION_VIEW, "https://example.invalid/".toUri())
-        .addCategory(Intent.CATEGORY_BROWSABLE)
+    fun queryGenericScheme(scheme: String) =
+        queryActivities(
+            Intent(Intent.ACTION_VIEW, "$scheme://example.invalid/".toUri())
+                .addCategory(Intent.CATEGORY_BROWSABLE),
+            queryFlags,
+        ).filter { info ->
+            val actInfo = info.activityInfo ?: return@filter false
+            actInfo.exported &&
+                (actInfo.packageName != selfPkg) &&
+                isGenericSchemeFilter(info.filter, scheme)
+        }
 
-    val httpGenericList = queryActivities(httpIntent, queryFlags).filter { info ->
-        val actInfo = info.activityInfo ?: return@filter false
-        actInfo.exported &&
-            (actInfo.packageName != selfPkg) &&
-            isGenericSchemeFilter(info.filter, "http")
-    }
-    val httpsGenericList = queryActivities(httpsIntent, queryFlags).filter { info ->
-        val actInfo = info.activityInfo ?: return@filter false
-        actInfo.exported &&
-            (actInfo.packageName != selfPkg) &&
-            isGenericSchemeFilter(info.filter, "https")
-    }
+    val httpGenericList = queryGenericScheme("http")
+    val httpsGenericList = queryGenericScheme("https")
 
     val httpPackages = httpGenericList.asSequence().mapNotNull { it.activityInfo?.packageName }.toSet()
     val httpsPackages = httpsGenericList.asSequence().mapNotNull { it.activityInfo?.packageName }.toSet()
