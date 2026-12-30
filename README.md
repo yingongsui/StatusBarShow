@@ -66,4 +66,4 @@ This version of **StatusBarShow** has been significantly enhanced and refactored
 
 ## 📄 License
 
-This project is open-source and available under the [Apache-2.0 License](LICENSE).
+This project is open-source and available under the Apache-2.0 License.

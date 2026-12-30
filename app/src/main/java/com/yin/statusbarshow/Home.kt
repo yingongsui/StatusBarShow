@@ -1,7 +1,6 @@
 package com.yin.statusbarshow
 
 import android.content.Context
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -49,15 +48,11 @@ fun HomeScreen() {
         val density = LocalDensity.current
         val effectiveWidthDp = minOf(maxWidth.value, 920f)
         val mainGraphHeightPx = with(density) {
-            (effectiveWidthDp * 0.5f).coerceIn(150f, 220f).dp.roundToPx()
+            (effectiveWidthDp * 0.7f).coerceIn(210f, 310f).dp.roundToPx()
         }
 
         val coreCount = coreNum + 1
-        val columnsPerRow = when {
-            effectiveWidthDp >= 720f -> minOf(coreCount, 8).coerceAtLeast(1)
-            effectiveWidthDp < 330f -> 2
-            else -> ((coreCount + 1) / 2).coerceIn(2, 4)
-        }
+        val columnsPerRow = ((coreCount + 1) / 2).coerceAtLeast(1)
         val colWidthDp = effectiveWidthDp / columnsPerRow
         val miniGraphHeightPx = with(density) {
             (colWidthDp * 0.88f).coerceIn(72f, 118f).dp.roundToPx()
@@ -65,7 +60,6 @@ fun HomeScreen() {
         val coreRows = remember(coreNum, columnsPerRow) {
             (0..coreNum).asSequence().chunked(columnsPerRow).toList()
         }
-        val isWideTwoColumn = effectiveWidthDp >= 720f
 
         Column(
             modifier = Modifier
@@ -93,34 +87,17 @@ fun HomeScreen() {
                 color = Color.Gray.copy(alpha = 0.35f),
             )
 
-            if (isWideTwoColumn) {
-                val sideGraphHeightPx = with(density) { 190.dp.roundToPx() }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        SectionTitle("Memory Usage")
-                        UsageGraph("Memory", 20, sideGraphHeightPx, axisON = true, 1, "M")
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        SectionTitle("Net Speed")
-                        UsageGraph("Net Speed", 20, sideGraphHeightPx, axisON = true, 2, "N")
-                    }
-                }
-            } else {
-                SectionTitle("Memory Usage")
-                UsageGraph("Memory", 20, mainGraphHeightPx, axisON = true, 1, "M")
+            SectionTitle("Memory Usage")
+            UsageGraph("Memory", 20, mainGraphHeightPx, axisON = true, 1, "M")
 
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    thickness = 1.dp,
-                    color = Color.Gray.copy(alpha = 0.35f),
-                )
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                thickness = 1.dp,
+                color = Color.Gray.copy(alpha = 0.35f),
+            )
 
-                SectionTitle("Net Speed")
-                UsageGraph("Net Speed", 20, mainGraphHeightPx, axisON = true, 2, "N")
-            }
+            SectionTitle("Net Speed")
+            UsageGraph("Net Speed", 20, mainGraphHeightPx, axisON = true, 2, "N")
         }
     }
 }

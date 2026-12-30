@@ -1,7 +1,9 @@
 package com.yin.statusbarshow
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.MotionEvent
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -51,6 +54,8 @@ class FloatingWindowHelper(
     private var floatingView: ComposeView? = null
     private var lifecycleOwner: MyLifecycleOwner? = null
     private var params: WindowManager.LayoutParams? = null
+    private var componentCallbacks: ComponentCallbacks? = null
+    private val shortEdgePxState = mutableIntStateOf(0)
     private val valuesState = mutableStateOf(arrayOf("0", "KB/s"))
     private val prefs = context.getSharedPreferences("MyPrefs", Context.MODE_PRIVATE)
 
@@ -58,12 +63,36 @@ class FloatingWindowHelper(
     var isShowing: Boolean = false
         private set
 
+    private fun currentSizePx(shortEdgePx: Int): Int {
+        val sizePercent = SIZE_PERCENTS.getOrElse(floatingSizeIndex.intValue) { 0.05f }
+        return (shortEdgePx * sizePercent).toInt().coerceAtLeast(80)
+    }
+
     private fun currentSizePx(): Int {
         val bounds = windowManager.currentWindowMetrics.bounds
-        val shortEdgePx = minOf(bounds.width(), bounds.height())
-        val sizePercents = floatArrayOf(0.05f, 0.075f, 0.10f, 0.125f, 0.15f)
-        val sizePercent = sizePercents.getOrElse(floatingSizeIndex.intValue) { 0.05f }
-        return (shortEdgePx * sizePercent).toInt().coerceAtLeast(80)
+        return currentSizePx(minOf(bounds.width(), bounds.height()))
+    }
+
+    private fun syncBoundsOnConfigChange() {
+        val bounds = windowManager.currentWindowMetrics.bounds
+        val newShortEdge = minOf(bounds.width(), bounds.height())
+        shortEdgePxState.intValue = newShortEdge
+        val view = floatingView ?: return
+        val lp = params ?: return
+        val sizePx = currentSizePx(newShortEdge)
+        val maxX = (bounds.width() - sizePx).coerceAtLeast(0)
+        val maxY = (bounds.height() - sizePx).coerceAtLeast(0)
+        val clampedX = lp.x.coerceIn(0, maxX)
+        val clampedY = lp.y.coerceIn(0, maxY)
+        if (clampedX != lp.x || clampedY != lp.y) {
+            lp.x = clampedX
+            lp.y = clampedY
+            try {
+                windowManager.updateViewLayout(view, lp)
+            } catch (e: Exception) {
+                LogUtils.e("FloatingWindowHelper", "Failed to clamp floating layout after config change", e)
+            }
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -75,8 +104,9 @@ class FloatingWindowHelper(
         valuesState.value = values
 
         val bounds = windowManager.currentWindowMetrics.bounds
-        val shortEdgePx = minOf(bounds.width(), bounds.height())
-        val initSizePx = currentSizePx()
+        val initialShortEdge = minOf(bounds.width(), bounds.height())
+        shortEdgePxState.intValue = initialShortEdge
+        val initSizePx = currentSizePx(initialShortEdge)
         val maxX = (bounds.width() - initSizePx).coerceAtLeast(0)
         val maxY = (bounds.height() - initSizePx).coerceAtLeast(0)
         val savedX = prefs.getInt("${prefKeyPrefix}X", prefs.getInt("FloatingX", 100)).coerceIn(0, maxX)
@@ -109,9 +139,8 @@ class FloatingWindowHelper(
 
             setContent {
                 StatusBarShowTheme {
-                    val sizePercents = remember { floatArrayOf(0.05f, 0.075f, 0.10f, 0.125f, 0.15f) }
-                    val sizePercent = sizePercents.getOrElse(floatingSizeIndex.intValue) { 0.05f }
-                    val sizePx = (shortEdgePx * sizePercent).toInt().coerceAtLeast(80)
+                    val shortEdgePx = shortEdgePxState.intValue
+                    val sizePx = currentSizePx(shortEdgePx)
                     val sizeDp = with(LocalDensity.current) { sizePx.toDp() }
                     val currentValues = valuesState.value
                     val shape = remember { RoundedCornerShape(8.dp) }
@@ -232,6 +261,16 @@ class FloatingWindowHelper(
             windowManager.addView(composeView, layoutParams)
             floatingView = composeView
             isShowing = true
+            val callbacks = object : ComponentCallbacks {
+                override fun onConfigurationChanged(newConfig: Configuration) {
+                    syncBoundsOnConfigChange()
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onLowMemory() = Unit
+            }
+            context.registerComponentCallbacks(callbacks)
+            componentCallbacks = callbacks
         } catch (e: Exception) {
             owner.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
             lifecycleOwner = null
@@ -246,6 +285,13 @@ class FloatingWindowHelper(
     }
 
     fun hide() {
+        componentCallbacks?.let {
+            try {
+                context.unregisterComponentCallbacks(it)
+            } catch (_: Exception) {
+            }
+            componentCallbacks = null
+        }
         floatingView?.let { view ->
             lifecycleOwner?.apply {
                 handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
@@ -262,6 +308,10 @@ class FloatingWindowHelper(
             floatingView = null
             isShowing = false
         }
+    }
+
+    private companion object {
+        val SIZE_PERCENTS = floatArrayOf(0.05f, 0.075f, 0.10f, 0.125f, 0.15f)
     }
 }
 

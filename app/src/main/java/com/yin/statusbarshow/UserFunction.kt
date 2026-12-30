@@ -26,6 +26,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.compose.runtime.mutableFloatStateOf
@@ -41,6 +42,7 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.core.net.toUri
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 
 @Volatile var screenstate: Boolean = true
 @Volatile var netsamplingtime: Long = 1000L
@@ -166,27 +168,446 @@ object MyFunction {
 
     private class CoreSysFiles(cpuIndex: Int) {
         val rootPath = "/sys/devices/system/cpu/cpu$cpuIndex"
+        val onlineFile = File("$rootPath/online")
+        val maxFreqFile = File("$rootPath/cpufreq/cpuinfo_max_freq")
         val timeInStateFile = File("$rootPath/cpufreq/stats/time_in_state")
+        val idleDir = File("$rootPath/cpuidle")
         @Volatile var idleTimeFiles: Array<File>? = null
+        @Volatile var hasKnownIdleDir: Boolean = false
+        @Volatile private var cachedPolicyKey: String? = null
+
+        fun resolvePolicyKey(): String {
+            cachedPolicyKey?.let { return it }
+            val resolved = try {
+                File("$rootPath/cpufreq").canonicalPath
+            } catch (_: Exception) {
+                rootPath
+            }
+            if (timeInStateFile.exists()) {
+                cachedPolicyKey = resolved
+            }
+            return resolved
+        }
 
         fun resolveIdleFiles(): Array<File> {
             idleTimeFiles?.let { if (it.isNotEmpty()) return it }
-            val discovered = ArrayList<File>(4)
-            var j = 0
-            while (true) {
-                val file = File("$rootPath/cpuidle/state$j/time")
-                if (file.exists()) {
+            if (idleDir.exists()) {
+                hasKnownIdleDir = true
+            }
+            val discovered = ArrayList<File>(6)
+
+            // Prefer listing cpuidle/ so non-contiguous state indices are not missed.
+            val stateDirs = try {
+                idleDir.listFiles()
+            } catch (_: Exception) {
+                null
+            }
+            if (stateDirs != null) {
+                val indexed = ArrayList<Pair<Int, File>>(stateDirs.size)
+                for (entry in stateDirs) {
+                    val name = entry.name
+                    if (name.startsWith("state")) {
+                        val idx = name.substring(5).toIntOrNull() ?: continue
+                        val timeFile = File(entry, "time")
+                        if (timeFile.exists()) {
+                            indexed.add(idx to timeFile)
+                        }
+                    }
+                }
+                indexed.sortBy { it.first }
+                for ((_, file) in indexed) {
                     discovered.add(file)
-                    j++
-                } else {
-                    break
+                }
+            } else {
+                // Fallback when SELinux blocks directory listing but allows direct open.
+                var j = 0
+                while (true) {
+                    val file = File("$rootPath/cpuidle/state$j/time")
+                    if (file.exists()) {
+                        discovered.add(file)
+                        j++
+                    } else {
+                        break
+                    }
                 }
             }
+
             val arr = discovered.toTypedArray()
             if (arr.isNotEmpty()) {
                 idleTimeFiles = arr
+                hasKnownIdleDir = true
             }
             return arr
+        }
+    }
+
+    private data class CoreFreqSample(
+        val freqsKHz: LongArray,
+        val timesMs: LongArray,
+    )
+
+    private data class ProcStatCore(
+        val total: Long,
+        val idle: Long,
+    )
+
+    class CpuUsageSampler(
+        private val context: Context,
+        private val coreCount: Int,
+        initialMaxFreqs: LongArray,
+    ) {
+        private val prefs = context.getSharedPreferences("MyPrefs", MODE_PRIVATE)
+        private val maxFreqs = LongArray(coreCount) { i ->
+            initialMaxFreqs.getOrElse(i) { 0L }.coerceAtLeast(1L)
+        }
+        private val prevIdleMs = LongArray(coreCount) { -1L }
+        private val prevIdleElapsedMs = LongArray(coreCount) { -1L }
+        private val prevFreqSamples = arrayOfNulls<CoreFreqSample>(coreCount)
+        private val prevFreqElapsedMs = LongArray(coreCount) { -1L }
+        private val prevProcStat = arrayOfNulls<ProcStatCore>(coreCount)
+        private val lastFreqUsage = DoubleArray(coreCount)
+        private val lastTimeUsage = DoubleArray(coreCount)
+        private var deltaScratch = LongArray(32)
+        private val freqSampleCache = HashMap<String, CoreFreqSample?>(4)
+        private var procStatBlocked = false
+        private var warnedMissingCpuidle = false
+
+        val totalFreqUsage: Int
+            get() = computeWeightedTotal()
+
+        val totalTimeUsage: Int
+            get() = computeAverageTotal()
+
+        fun coreFreqUsage(index: Int): Int =
+            lastFreqUsage.getOrElse(index) { 0.0 }.roundToInt().coerceIn(0, 100)
+
+        fun coreTimeUsage(index: Int): Int =
+            lastTimeUsage.getOrElse(index) { 0.0 }.roundToInt().coerceIn(0, 100)
+
+        fun reset() {
+            for (i in 0 until coreCount) {
+                clearCoreBaseline(i)
+                lastFreqUsage[i] = 0.0
+                lastTimeUsage[i] = 0.0
+            }
+            procStatBlocked = false
+        }
+
+        private fun clearCoreBaseline(i: Int) {
+            prevIdleMs[i] = -1L
+            prevIdleElapsedMs[i] = -1L
+            prevFreqSamples[i] = null
+            prevFreqElapsedMs[i] = -1L
+            prevProcStat[i] = null
+        }
+
+        fun sample() {
+            freqSampleCache.clear()
+            val procStats = if (!procStatBlocked) readProcStatPerCore() else null
+            for (i in 0 until coreCount) {
+                sampleCore(i, procStats?.get(i))
+            }
+        }
+
+        private fun sampleCore(i: Int, procStatCore: ProcStatCore?) {
+            val coreFiles = coreFilesCache.getOrPut(i) { CoreSysFiles(i) }
+
+            // Check online state (cpu0 typically has no online file and is always online).
+            val onlineLine = if (coreFiles.onlineFile.exists()) {
+                readFirstLineOrNull(coreFiles.onlineFile)
+            } else {
+                null
+            }
+            if (onlineLine != null && onlineLine.trim() == "0") {
+                lastFreqUsage[i] = 0.0
+                lastTimeUsage[i] = 0.0
+                clearCoreBaseline(i)
+                return
+            }
+
+            // Lazy-retry maxFreq if it was still a placeholder (<= 1L).
+            if (maxFreqs[i] <= 1L) {
+                val parsedMaxFreq = readFirstLineOrNull(coreFiles.maxFreqFile)?.let(::parseFirstLongOrNull)
+                if (parsedMaxFreq != null && parsedMaxFreq > 1L) {
+                    maxFreqs[i] = parsedMaxFreq
+                    prefs.edit { putLong("CPU${i}MaxFreq", parsedMaxFreq) }
+                }
+            }
+            val maxFreq = maxFreqs[i]
+            val hasValidMaxFreq = maxFreq > 1L
+
+            // Read cpuidle states strictly: if any state fails to read, invalidate this frame.
+            val idleFiles = coreFiles.resolveIdleFiles()
+            val hasCpuidle = coreFiles.hasKnownIdleDir || idleFiles.isNotEmpty()
+            var hasIdleData = false
+            var currIdleMs = 0L
+            if (idleFiles.isNotEmpty()) {
+                var totalIdleUs = 0L
+                var allOk = true
+                for (idleFile in idleFiles) {
+                    val stateUs = readFirstLineOrNull(idleFile)?.let(::parseFirstLongOrNull)
+                    if (stateUs == null || stateUs < 0L) {
+                        allOk = false
+                        break
+                    }
+                    totalIdleUs += stateUs
+                }
+                if (allOk) {
+                    currIdleMs = totalIdleUs / 1000L
+                    hasIdleData = true
+                }
+            }
+
+            // Read time_in_state only when we have a real maxFreq (> 1L), cached per policy per frame.
+            val currFreqSample = if (hasValidMaxFreq) {
+                val policyKey = coreFiles.resolvePolicyKey()
+                if (freqSampleCache.containsKey(policyKey)) {
+                    freqSampleCache[policyKey]
+                } else {
+                    readTimeInStateSample(coreFiles.timeInStateFile).also {
+                        freqSampleCache[policyKey] = it
+                    }
+                }
+            } else {
+                null
+            }
+            val hasFreqData = hasValidMaxFreq && (currFreqSample != null)
+            val nowMs = SystemClock.elapsedRealtime()
+
+            // Algorithm A: Time-Occupied (non-normalized usage) using monotonic wall time ΔT.
+            var idleDeltaT = -1L
+            var deltaTIdle = 0L
+            var deltaTActive = 0L
+            var hasIdleInterval = false
+
+            if (hasIdleData) {
+                val pIdle = prevIdleMs[i]
+                val pElapsed = prevIdleElapsedMs[i]
+                if (pElapsed >= 0L && pIdle >= 0L && currIdleMs >= pIdle) {
+                    val deltaT = nowMs - pElapsed
+                    if (deltaT > 0L) {
+                        deltaTIdle = (currIdleMs - pIdle).coerceIn(0L, deltaT)
+                        deltaTActive = deltaT - deltaTIdle
+                        idleDeltaT = deltaT
+                        hasIdleInterval = true
+                        lastTimeUsage[i] = ((deltaTActive.toDouble() * 100.0) / deltaT.toDouble())
+                            .coerceIn(0.0, 100.0)
+                        prevIdleMs[i] = currIdleMs
+                        prevIdleElapsedMs[i] = nowMs
+                    }
+                    // When deltaT <= 0L, keep previous value and baseline.
+                } else {
+                    // First sample or counter reset: establish baseline without overwriting last value.
+                    prevIdleMs[i] = currIdleMs
+                    prevIdleElapsedMs[i] = nowMs
+                }
+            } else if (hasCpuidle) {
+                // Partial/transient cpuidle read failure: hold previous value and keep baseline untouched.
+            } else {
+                // Device genuinely exposes no cpuidle for this core: try /proc/stat fallback; never fake 100%.
+                if (!warnedMissingCpuidle) {
+                    warnedMissingCpuidle = true
+                    LogUtils.d("CpuUsageSampler", "No readable cpuidle stats for cpu$i; falling back if available")
+                }
+                if (procStatCore != null) {
+                    val prev = prevProcStat[i]
+                    if (prev != null) {
+                        val totalDelta = procStatCore.total - prev.total
+                        val idleDelta = procStatCore.idle - prev.idle
+                        if (totalDelta > 0L && idleDelta >= 0L) {
+                            val activeDelta = (totalDelta - idleDelta).coerceIn(0L, totalDelta)
+                            lastTimeUsage[i] = ((activeDelta.toDouble() * 100.0) / totalDelta.toDouble())
+                                .coerceIn(0.0, 100.0)
+                        }
+                    }
+                    prevProcStat[i] = procStatCore
+                } else {
+                    lastTimeUsage[i] = 0.0
+                }
+            }
+
+            // Algorithm B: Frequency-Weighted (normalized usage) with lowest-frequency-first idle deduction.
+            if (hasFreqData) {
+                val curr = currFreqSample
+                if (hasCpuidle && !hasIdleData) {
+                    // Linked protection: hold previous normalized usage instead of assuming idle = 0.
+                    return
+                }
+                val prev = prevFreqSamples[i]
+                val pFreqElapsed = prevFreqElapsedMs[i]
+                if (prev != null && pFreqElapsed >= 0L) {
+                    val freqDeltaT = nowMs - pFreqElapsed
+                    if (freqDeltaT > 0L) {
+                        val currCount = curr.freqsKHz.size
+                        if (deltaScratch.size < currCount) {
+                            deltaScratch = LongArray(currCount)
+                        }
+                        val prevCount = prev.freqsKHz.size
+                        var pi = 0
+                        var deltaTFreq = 0L
+                        var monotonic = true
+                        for (ci in 0 until currCount) {
+                            val f = curr.freqsKHz[ci]
+                            val ct = curr.timesMs[ci]
+                            while (pi < prevCount && prev.freqsKHz[pi] < f) pi++
+                            val pt = if (pi < prevCount && prev.freqsKHz[pi] == f) {
+                                prev.timesMs[pi].also { pi++ }
+                            } else {
+                                0L
+                            }
+                            val d = ct - pt
+                            if (d < 0L) {
+                                monotonic = false
+                                break
+                            }
+                            deltaScratch[ci] = d
+                            deltaTFreq += d
+                        }
+
+                        if (!monotonic) {
+                            // Counter reset: re-baseline without polluting current reading.
+                            prevFreqSamples[i] = curr
+                            prevFreqElapsedMs[i] = nowMs
+                            return
+                        }
+
+                        if (hasCpuidle && hasIdleInterval && deltaTIdle == 0L &&
+                            isFrozenAtMinFreq(curr, deltaScratch, deltaTFreq)
+                        ) {
+                            // Unexited deep C-state: cpuidle/state*/time only updates on C-state exit.
+                            // Avoid falsely reporting 100% while the core stays asleep at its effective min freq.
+                            deltaTIdle = idleDeltaT
+                            deltaTActive = 0L
+                            lastTimeUsage[i] = 0.0
+                            lastFreqUsage[i] = 0.0
+                        } else if (deltaTFreq <= 0L) {
+                            lastFreqUsage[i] = 0.0
+                        } else if (hasCpuidle && hasIdleInterval) {
+                            val denomMs = maxOf(deltaTFreq, maxOf(idleDeltaT, freqDeltaT))
+                            var remainingIdle = (deltaTFreq - deltaTActive).coerceIn(0L, deltaTIdle)
+                            var weightedWork = 0.0
+                            for (ci in 0 until currCount) {
+                                val dtK = deltaScratch[ci]
+                                val idleK = minOf(dtK, remainingIdle)
+                                val activeK = dtK - idleK
+                                remainingIdle -= idleK
+                                if (activeK > 0L) {
+                                    weightedWork += curr.freqsKHz[ci].toDouble() * activeK.toDouble()
+                                }
+                            }
+                            val maxActiveWork = maxFreq.toDouble() * deltaTActive.toDouble()
+                            val clampedWork = weightedWork.coerceIn(0.0, maxActiveWork)
+                            val denom = maxFreq.toDouble() * denomMs.toDouble()
+                            lastFreqUsage[i] = if (denom > 0.0) {
+                                ((clampedWork * 100.0) / denom).coerceIn(0.0, 100.0)
+                            } else {
+                                0.0
+                            }
+                        } else if (!hasCpuidle) {
+                            // No cpuidle on device: pure time_in_state weighted usage.
+                            val denomMs = maxOf(deltaTFreq, freqDeltaT)
+                            var weightedWork = 0.0
+                            for (ci in 0 until currCount) {
+                                weightedWork += curr.freqsKHz[ci].toDouble() * deltaScratch[ci].toDouble()
+                            }
+                            val denom = maxFreq.toDouble() * denomMs.toDouble()
+                            lastFreqUsage[i] = if (denom > 0.0) {
+                                ((weightedWork * 100.0) / denom).coerceIn(0.0, 100.0)
+                            } else {
+                                0.0
+                            }
+                        }
+
+                        prevFreqSamples[i] = curr
+                        prevFreqElapsedMs[i] = nowMs
+                    }
+                } else {
+                    prevFreqSamples[i] = curr
+                    prevFreqElapsedMs[i] = nowMs
+                }
+            }
+        }
+
+        private fun readProcStatPerCore(): Map<Int, ProcStatCore>? {
+            return try {
+                val map = HashMap<Int, ProcStatCore>(coreCount)
+                File("/proc/stat").bufferedReader().use { reader ->
+                    var line = reader.readLine()
+                    while (line != null) {
+                        if (line.startsWith("cpu") && line.length > 3 && isAsciiDigit(line[3])) {
+                            val parts = line.trim().split(Regex("\\s+"))
+                            val coreIdx = parts[0].substring(3).toIntOrNull()
+                            if (coreIdx != null && parts.size >= 5) {
+                                var total = 0L
+                                for (k in 1 until parts.size) {
+                                    total += parts[k].toLongOrNull() ?: 0L
+                                }
+                                val idle = (parts[4].toLongOrNull() ?: 0L) + (parts.getOrNull(5)?.toLongOrNull() ?: 0L)
+                                map[coreIdx] = ProcStatCore(total, idle)
+                            }
+                        }
+                        line = reader.readLine()
+                    }
+                }
+                if (map.isEmpty()) {
+                    procStatBlocked = true
+                    null
+                } else {
+                    map
+                }
+            } catch (_: Exception) {
+                procStatBlocked = true
+                null
+            }
+        }
+
+        private fun isFrozenAtMinFreq(
+            curr: CoreFreqSample,
+            deltas: LongArray,
+            deltaTFreq: Long,
+        ): Boolean {
+            if (deltaTFreq <= 0L) return true
+            var effectiveMinFreq = -1L
+            var nonMinFreqMs = 0L
+            val count = curr.freqsKHz.size
+            for (ci in 0 until count) {
+                if (effectiveMinFreq < 0L) {
+                    if (curr.timesMs[ci] > 0L) {
+                        effectiveMinFreq = curr.freqsKHz[ci]
+                    }
+                } else {
+                    nonMinFreqMs += deltas[ci]
+                }
+            }
+            return effectiveMinFreq > 0L && (nonMinFreqMs * 100L) <= (deltaTFreq * 5L)
+        }
+
+        private fun computeWeightedTotal(): Int {
+            var totalWeight = 0.0
+            var weightedSum = 0.0
+            for (i in 0 until coreCount) {
+                val maxF = maxFreqs[i]
+                if (maxF > 1L) {
+                    val w = maxF.toDouble()
+                    totalWeight += w
+                    weightedSum += lastFreqUsage[i] * w
+                }
+            }
+            if (totalWeight > 0.0) {
+                return (weightedSum / totalWeight).roundToInt().coerceIn(0, 100)
+            }
+            return computeAverageFrom(lastFreqUsage)
+        }
+
+        private fun computeAverageTotal(): Int = computeAverageFrom(lastTimeUsage)
+
+        private fun computeAverageFrom(values: DoubleArray): Int {
+            if (coreCount <= 0) return 0
+            var sum = 0.0
+            for (i in 0 until coreCount) {
+                sum += values[i]
+            }
+            return (sum / coreCount.toDouble()).roundToInt().coerceIn(0, 100)
         }
     }
 
@@ -363,45 +784,18 @@ object MyFunction {
         }
     }
 
-    fun readCpuStatusInto(cpuIndex: Int, maxFreq: Long, out: LongArray) {
-        out[0] = 0L
-        out[1] = 0L
-        out[2] = 0L
-        val safeMaxFreq = maxFreq.coerceAtLeast(1L)
-        val coreFiles = coreFilesCache.getOrPut(cpuIndex) { CoreSysFiles(cpuIndex) }
-
-        try {
-            var totalIdleTime = 0L
-            for (idleFile in coreFiles.resolveIdleFiles()) {
-                readFirstLineOrNull(idleFile)?.let { line ->
-                    totalIdleTime += parseFirstLong(line)
-                }
-            }
-            out[0] = totalIdleTime / 1000L
-
-            if (coreFiles.timeInStateFile.exists()) {
-                coreFiles.timeInStateFile.bufferedReader().use { reader ->
-                    var line = reader.readLine()
-                    while (line != null) {
-                        parseTimeInStateLine(line, safeMaxFreq, out)
-                        line = reader.readLine()
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            out[0] = 0L
-            out[1] = 0L
-            out[2] = 0L
-        }
-    }
-
     private fun isAsciiDigit(c: Char): Boolean = (c >= '0') && (c <= '9')
 
-    private fun parseFirstLong(line: String): Long {
+    private fun parseFirstLong(line: String): Long = parseFirstLongOrNull(line) ?: 0L
+
+    private fun parseFirstLongOrNull(line: String): Long? {
         val len = line.length
         var i = 0
-        while ((i < len) && !isAsciiDigit(line[i])) i++
-        if (i >= len) return 0L
+        while ((i < len) && !isAsciiDigit(line[i])) {
+            if (line[i] == '-' && (i + 1) < len && isAsciiDigit(line[i + 1])) return null
+            i++
+        }
+        if (i >= len) return null
         var value = 0L
         while (i < len) {
             val c = line[i]
@@ -415,26 +809,62 @@ object MyFunction {
         return value
     }
 
-    private fun parseTimeInStateLine(line: String, maxFreq: Long, out: LongArray) {
+    private fun readTimeInStateSample(file: File): CoreFreqSample? {
+        return try {
+            if (!file.exists() || !file.canRead()) return null
+            val entries = ArrayList<Pair<Long, Long>>(32)
+            file.bufferedReader().use { reader ->
+                var line = reader.readLine()
+                while (line != null) {
+                    if (!isBlankLine(line)) {
+                        val pair = parseTimeInStateLineStrict(line) ?: return null
+                        entries.add(pair)
+                    }
+                    line = reader.readLine()
+                }
+            }
+            if (entries.isEmpty()) return null
+            entries.sortBy { it.first }
+            val freqs = LongArray(entries.size)
+            val times = LongArray(entries.size)
+            for (i in entries.indices) {
+                freqs[i] = entries[i].first
+                times[i] = entries[i].second
+            }
+            CoreFreqSample(freqs, times)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isBlankLine(line: String): Boolean {
+        for (i in line.indices) {
+            if (line[i] > ' ') return false
+        }
+        return true
+    }
+
+    private fun parseTimeInStateLineStrict(line: String): Pair<Long, Long>? {
         val len = line.length
         var i = 0
-        while ((i < len) && (line[i] <= ' ')) i++
-        if ((i >= len) || !isAsciiDigit(line[i])) return
+        while (i < len && line[i] <= ' ') i++
+        if (i >= len || !isAsciiDigit(line[i])) return null
         var freq = 0L
-        while ((i < len) && isAsciiDigit(line[i])) {
+        while (i < len && isAsciiDigit(line[i])) {
             freq = (freq * 10L) + (line[i] - '0')
             i++
         }
-        while ((i < len) && (line[i] <= ' ')) i++
-        if ((i >= len) || !isAsciiDigit(line[i])) return
-        var rawTime = 0L
-        while ((i < len) && isAsciiDigit(line[i])) {
-            rawTime = (rawTime * 10L) + (line[i] - '0')
+        if (i >= len || line[i] > ' ') return null
+        while (i < len && line[i] <= ' ') i++
+        if (i >= len || !isAsciiDigit(line[i])) return null
+        var ticks = 0L
+        while (i < len && isAsciiDigit(line[i])) {
+            ticks = (ticks * 10L) + (line[i] - '0')
             i++
         }
-        val time = rawTime * 10L
-        out[1] += (freq * time) / maxFreq
-        out[2] += time
+        if (i < len && line[i] > ' ') return null
+        if (freq <= 0L || ticks < 0L) return null
+        return freq to (ticks * 10L)
     }
 
     private fun readFirstLineOrNull(file: File): String? =

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,19 +29,17 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,13 +63,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,7 +106,6 @@ fun MainScreen() {
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isTinyWindow = (maxWidth < 300.dp) && (maxHeight < 300.dp)
-        val useNavRail = !isTinyWindow && ((maxWidth >= 600.dp) || (maxHeight < 480.dp))
 
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
@@ -126,7 +126,7 @@ fun MainScreen() {
 
         Scaffold(
             bottomBar = {
-                if (!isTinyWindow && !useNavRail) {
+                if (!isTinyWindow) {
                     NavigationBar {
                         items.forEach { screen ->
                             NavigationBarItem(
@@ -146,48 +146,12 @@ fun MainScreen() {
                 }
             },
         ) { innerPadding ->
-            if (useNavRail) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
-                ) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ) {
-                        Spacer(modifier = Modifier.weight(1f))
-                        items.forEach { screen ->
-                            NavigationRailItem(
-                                icon = { Icon(screen.icon, contentDescription = screen.label) },
-                                label = { Text(screen.label, fontSize = 11.sp) },
-                                selected = currentRoute == screen.route,
-                                onClick = { navigateTo(screen.route) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = selectedContentColor,
-                                    unselectedIconColor = Color.Gray,
-                                    selectedTextColor = selectedContentColor,
-                                    indicatorColor = indicatorTint,
-                                ),
-                            )
-                        }
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-                    VerticalDivider(color = Color.Gray.copy(alpha = 0.25f))
-                    AppNavHost(
-                        navController = navController,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    )
-                }
-            } else {
-                AppNavHost(
-                    navController = navController,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
-                )
-            }
+            AppNavHost(
+                navController = navController,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            )
         }
     }
 }
@@ -226,9 +190,11 @@ fun UsageGraph(
     val paintColor = remember(color1, color2) { arrayOf(color1, color2, BlueViolet) }
 
     val coreIndex = remember(type) { type.filter { it.isDigit() }.toIntOrNull() }
+    val isSingleCore = coreIndex != null
+    val seriesCount = if (isSingleCore) maxOf(linenum, 2) else linenum
     var historyON by remember(name) { mutableStateOf(prefs.getBoolean("${name}_HIS_ON", false)) }
 
-    val path = remember(linenum) { Array(linenum) { Path() } }
+    val path = remember(seriesCount) { Array(seriesCount) { Path() } }
     val fillPath = remember { Path() }
     val curveStroke = remember {
         Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -244,9 +210,9 @@ fun UsageGraph(
     val gridColor = Color.Gray.copy(alpha = 0.16f)
     val graphShape = remember { RoundedCornerShape(10.dp) }
 
-    var points by remember(name, linenum, pointNum) {
+    var points by remember(name, seriesCount, pointNum) {
         mutableStateOf(
-            List(linenum) { row ->
+            List(seriesCount) { row ->
                 val saved = prefs.getString("${name}HIS$row", null)
                 val arr = FloatArray(pointNum + 1)
                 if (!saved.isNullOrBlank()) {
@@ -264,13 +230,13 @@ fun UsageGraph(
     var linetype by remember { mutableIntStateOf(0) }
 
     fun addPoint() {
-        val updated = List(linenum) { idx ->
+        val updated = List(seriesCount) { idx ->
             val oldRow = points[idx]
             val newRow = FloatArray(pointNum + 1)
             oldRow.copyInto(newRow, destinationOffset = 0, startIndex = 1, endIndex = pointNum + 1)
             newRow[pointNum] = if (coreIndex != null) {
                 if (CPUDrawState.getOrElse(coreIndex) { true }) {
-                    cpuusage.getOrNull(coreIndex)?.getOrNull(linetype)?.toFloat() ?: 0f
+                    cpuusage.getOrNull(coreIndex)?.getOrNull(idx)?.toFloat() ?: 0f
                 } else {
                     0f
                 }
@@ -317,11 +283,11 @@ fun UsageGraph(
             val zeroStr = "0 ".repeat(pointNum + 1).trimEnd()
             prefs.edit {
                 putBoolean("${name}_HIS_ON", false)
-                for (row in 0 until linenum) {
+                for (row in 0 until seriesCount) {
                     putString("${name}HIS$row", zeroStr)
                 }
             }
-            points = List(linenum) { FloatArray(pointNum + 1) }
+            points = List(seriesCount) { FloatArray(pointNum + 1) }
         } else {
             Toast.makeText(context, "History ON", Toast.LENGTH_SHORT).show()
             prefs.edit {
@@ -421,22 +387,37 @@ fun UsageGraph(
                 topLeft = Offset(originX, ((endY - unitLayout.size.height) / 2f).coerceAtLeast(2f)),
             )
 
-            val latestText = when (type) {
-                "C" -> "${points[0][pointNum].roundToInt()}%"
-                "M" -> "${points[0][pointNum].roundToInt()}%"
+            val liveText = when (type) {
+                "C" -> buildAnnotatedString {
+                    withStyle(SpanStyle(color = paintColor[0])) {
+                        append("${points[0][pointNum].roundToInt()}%")
+                    }
+                }
+                "M" -> buildAnnotatedString {
+                    withStyle(SpanStyle(color = paintColor[0])) {
+                        append("${points[0][pointNum].roundToInt()}%")
+                    }
+                }
                 "N" -> {
                     val rx = points[0][pointNum]
                     val tx = if (linenum > 1) points[1][pointNum] else 0f
-                    "↓${formatNetRate(rx)}  ↑${formatNetRate(tx)}"
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = paintColor[0])) {
+                            append("↓ ${formatNetRate(rx)}")
+                        }
+                        append("  ")
+                        withStyle(SpanStyle(color = paintColor[1])) {
+                            append("↑ ${formatNetRate(tx)}")
+                        }
+                    }
                 }
-                else -> ""
+                else -> AnnotatedString("")
             }
-            if (latestText.isNotEmpty()) {
+            if (liveText.isNotEmpty()) {
                 val liveStyle = axisTextStyle.copy(
-                    color = paintColor[0],
                     fontWeight = FontWeight.Bold,
                 )
-                val liveLayout = textMeasurer.measure(latestText, style = liveStyle)
+                val liveLayout = textMeasurer.measure(liveText, style = liveStyle)
                 drawText(
                     textLayoutResult = liveLayout,
                     topLeft = Offset(
@@ -484,7 +465,9 @@ fun UsageGraph(
         }
 
         val spanY = 10f * yscale
-        for (itIdx in 0 until linenum) {
+        val activeSingleIdx = linetype.coerceIn(0, seriesCount - 1)
+        val drawIndices = if (isSingleCore) activeSingleIdx..activeSingleIdx else 0 until seriesCount
+        for (itIdx in drawIndices) {
             val currentPath = path[itIdx]
             currentPath.reset()
             val row = points[itIdx]
@@ -497,8 +480,8 @@ fun UsageGraph(
                     originY - (normVal * spanY),
                 )
             }
-            val lineColor = paintColor[if (coreIndex != null) linetype else itIdx]
-            if (itIdx == 0) {
+            val lineColor = paintColor[itIdx]
+            if (isSingleCore || itIdx == 0) {
                 fillPath.reset()
                 fillPath.addPath(currentPath)
                 fillPath.lineTo(endX, originY)
@@ -522,12 +505,16 @@ fun UsageGraph(
     }
 }
 
-private fun formatNetRate(kbPerSec: Float): String =
-    if (kbPerSec >= 1024f) {
-        String.format(Locale.US, "%.1fM", kbPerSec / 1024f)
-    } else {
-        String.format(Locale.US, "%.0fK", kbPerSec)
+private fun formatNetRate(kbPerSec: Float): String {
+    var value = if (kbPerSec.isFinite() && kbPerSec >= 0f) kbPerSec else 0f
+    val units = arrayOf("KB/s", "MB/s", "GB/s", "TB/s")
+    var unitIdx = 0
+    while ((value >= 999.95f) && (unitIdx < units.lastIndex)) {
+        value /= 1024f
+        unitIdx++
     }
+    return String.format(Locale.US, "%5.1f %s", value, units[unitIdx])
+}
 
 @Composable
 fun SettingItem(
@@ -764,6 +751,7 @@ fun OptionSwatchRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ValueSliderBar(
     modifier: Modifier = Modifier,
@@ -776,6 +764,20 @@ fun ValueSliderBar(
 ) {
     var sliderWidthPx by remember { mutableIntStateOf(0) }
     val pillShape = remember { RoundedCornerShape(10.dp) }
+    val sliderState = remember(valueRange) {
+        SliderState(
+            value.coerceIn(valueRange.start, valueRange.endInclusive),
+            4,
+            valueRange,
+        )
+    }
+
+    LaunchedEffect(sliderState, value) {
+        val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
+        if (kotlin.math.abs(sliderState.value - clamped) > 0.01f) {
+            sliderState.value = clamped
+        }
+    }
 
     Box(modifier = modifier.fillMaxWidth()) {
         Column {
@@ -788,23 +790,25 @@ fun ValueSliderBar(
                 style = MaterialTheme.typography.bodyLarge,
             )
             Slider(
-                value = value,
-                onValueChange = onValueChange,
+                state = sliderState,
+                onValueChange = { newValue ->
+                    sliderState.value = newValue
+                    onValueChange(newValue)
+                },
                 onValueChangeFinished = onValueChangeFinished,
-                valueRange = valueRange,
                 modifier = Modifier
                     .fillMaxWidth()
                     .onGloballyPositioned { coordinates ->
                         sliderWidthPx = coordinates.size.width
                     },
-                steps = 4,
             )
 
+            val displayValue = sliderState.value
             Box(
                 modifier = Modifier
                     .offset {
                         val badgeWidthPx = 54.dp.roundToPx()
-                        val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start))
+                        val fraction = ((displayValue - valueRange.start) / (valueRange.endInclusive - valueRange.start))
                             .coerceIn(0f, 1f)
                         val rawOffset = ((sliderWidthPx * fraction) - (badgeWidthPx / 2f)).roundToInt()
                         val maxOffset = (sliderWidthPx - badgeWidthPx).coerceAtLeast(0)
@@ -813,7 +817,7 @@ fun ValueSliderBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "${value.roundToInt()}$unit",
+                    text = "${displayValue.roundToInt()}$unit",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,

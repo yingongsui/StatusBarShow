@@ -1,4 +1,5 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -7,21 +8,57 @@ plugins {
 
 android {
     namespace = "com.yin.statusbarshow"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
+
+    val signingPropsFile = rootProject.file("key.properties")
+    val signingProps = Properties().apply {
+        if (signingPropsFile.exists()) {
+            signingPropsFile.inputStream().use(::load)
+        }
+    }
+    val hasReleaseSigning = signingPropsFile.exists() &&
+        !signingProps.getProperty("storeFile").isNullOrBlank() &&
+        !signingProps.getProperty("storePassword").isNullOrBlank() &&
+        !signingProps.getProperty("keyAlias").isNullOrBlank() &&
+        !signingProps.getProperty("keyPassword").isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "com.yin.statusbarshow"
         minSdk = 30
         //noinspection EditedTargetSdkVersion
         targetSdk = 37
-        versionCode = 9
-        versionName = "3.3.0"
+        versionCode = 10
+        versionName = "3.4.0"
+        ndk {
+            //noinspection ChromeOsAbiSupport
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

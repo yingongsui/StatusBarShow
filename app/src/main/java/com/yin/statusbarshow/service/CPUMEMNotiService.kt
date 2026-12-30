@@ -29,7 +29,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
-import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 class CPUMEMNotiService : Service() {
@@ -71,24 +70,17 @@ class CPUMEMNotiService : Service() {
         val coreNumber = prefs.getInt("CPUCoreNumber", 0)
 
         monitorJob = serviceScope.launch {
-            var prevCpuTime = Array(coreNumber + 1) { LongArray(3) }
-            var currCpuTime = Array(coreNumber + 1) { LongArray(3) }
-            val maxFreqLongs = LongArray(coreNumber + 1) { i ->
-                prefs.getLong("CPU${i}MaxFreq", 1L).coerceAtLeast(1L)
+            val coreCount = coreNumber + 1
+            val maxFreqLongs = LongArray(coreCount) { i ->
+                prefs.getLong("CPU${i}MaxFreq", 0L)
             }
-            val totalMaxFreq = maxFreqLongs.sum().toDouble().coerceAtLeast(1.0)
-            val coreWeights = DoubleArray(coreNumber + 1) { i ->
-                maxFreqLongs[i].toDouble() / totalMaxFreq
-            }
-            val tempUsages0 = IntArray(coreNumber + 1)
-            val tempUsages1 = IntArray(coreNumber + 1)
+            val sampler = MyFunction.CpuUsageSampler(applicationContext, coreCount, maxFreqLongs)
 
             var lastNotiValues: Array<String>? = null
             var lastFloatingValues: Array<String>? = null
 
-            for (i in 0..coreNumber) {
-                MyFunction.readCpuStatusInto(i, maxFreqLongs[i], prevCpuTime[i])
-            }
+            // Prime baseline before entering the sampling loop.
+            sampler.sample()
 
             while (CMNotiState || CMFloatingState) {
                 if (!screenstate) {
@@ -101,9 +93,9 @@ class CPUMEMNotiService : Service() {
                     }
                     if (!(CMNotiState || CMFloatingState)) break
 
-                    for (i in 0..coreNumber) {
-                        MyFunction.readCpuStatusInto(i, maxFreqLongs[i], prevCpuTime[i])
-                    }
+                    // Re-baseline after screen wake so sleep time is not folded into the first frame.
+                    sampler.reset()
+                    sampler.sample()
                     continue
                 }
 
@@ -112,40 +104,15 @@ class CPUMEMNotiService : Service() {
                     if (!screenstate || !(CMNotiState || CMFloatingState)) continue
 
                     MyFunction.readMemStatus()
-                    for (i in 0..coreNumber) {
-                        MyFunction.readCpuStatusInto(i, maxFreqLongs[i], currCpuTime[i])
-                    }
-
-                    var weightedWorkSum = 0.0
-                    var weightedIdleSum = 0.0
-
-                    for (i in 0..coreNumber) {
-                        val timeDelta = currCpuTime[i][2] - prevCpuTime[i][2]
-                        if (timeDelta > 0L) {
-                            tempUsages0[i] = (((currCpuTime[i][1] - prevCpuTime[i][1]) * 100L) / timeDelta)
-                                .coerceIn(0L, 100L).toInt()
-                            tempUsages1[i] = (100L - (((currCpuTime[i][0] - prevCpuTime[i][0]) * 100L) / timeDelta))
-                                .coerceIn(0L, 100L).toInt()
-                        } else {
-                            tempUsages0[i] = cpuusage.getOrNull(i)?.getOrNull(0) ?: 0
-                            tempUsages1[i] = cpuusage.getOrNull(i)?.getOrNull(1) ?: 0
-                        }
-                        weightedWorkSum += tempUsages0[i] * coreWeights[i]
-                        weightedIdleSum += tempUsages1[i] * coreWeights[i]
-                    }
-
-                    val swap = prevCpuTime
-                    prevCpuTime = currCpuTime
-                    currCpuTime = swap
-
-                    val total0 = weightedWorkSum.roundToInt().coerceIn(0, 100)
-                    val total1 = weightedIdleSum.roundToInt().coerceIn(0, 100)
+                    sampler.sample()
+                    val total0 = sampler.totalFreqUsage
+                    val total1 = sampler.totalTimeUsage
 
                     Snapshot.withMutableSnapshot {
                         for (i in 0..coreNumber) {
                             if (i < cpuusage.size) {
-                                cpuusage[i][0] = tempUsages0[i]
-                                cpuusage[i][1] = tempUsages1[i]
+                                cpuusage[i][0] = sampler.coreFreqUsage(i)
+                                cpuusage[i][1] = sampler.coreTimeUsage(i)
                             }
                         }
                         totalcpuusage[0] = total0
@@ -157,7 +124,7 @@ class CPUMEMNotiService : Service() {
                     val memG = memKb.toFloat() / (1024f * 1024f)
 
                     val displayValues = arrayOf(
-                        String.format(Locale.US, "%02d%%", selectedCpu),
+                        String.format(Locale.US, "%d%%", selectedCpu),
                         String.format(Locale.US, "%.1fG", memG),
                     )
 

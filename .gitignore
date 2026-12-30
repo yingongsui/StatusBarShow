@@ -11,4 +11,4 @@ local.properties
 /app/release/
 *.jks
 *.keystore
-signing.properties
+key.properties

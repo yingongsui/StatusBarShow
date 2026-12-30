@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Intent
 import android.net.TrafficStats
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.compose.runtime.snapshots.Snapshot
 import com.yin.statusbarshow.AppState
 import com.yin.statusbarshow.FloatingWindowHelper
@@ -71,7 +72,7 @@ class NetService : Service() {
         monitorJob = serviceScope.launch {
             var lastRxBytes = TrafficStats.getTotalRxBytes()
             var lastTxBytes = TrafficStats.getTotalTxBytes()
-            var lastTime = System.currentTimeMillis()
+            var lastTime = SystemClock.elapsedRealtime()
             var lastNotiData: Array<String>? = null
             var lastFloatingData: Array<String>? = null
 
@@ -88,7 +89,7 @@ class NetService : Service() {
 
                     lastRxBytes = TrafficStats.getTotalRxBytes()
                     lastTxBytes = TrafficStats.getTotalTxBytes()
-                    lastTime = System.currentTimeMillis()
+                    lastTime = SystemClock.elapsedRealtime()
                     continue
                 }
 
@@ -98,10 +99,12 @@ class NetService : Service() {
 
                     val currentRxBytes = TrafficStats.getTotalRxBytes()
                     val currentTxBytes = TrafficStats.getTotalTxBytes()
-                    val currentTime = System.currentTimeMillis()
+                    val currentTime = SystemClock.elapsedRealtime()
 
                     val timeDelta = (currentTime - lastTime) / 1000f
-                    if ((timeDelta > 0f) && (lastRxBytes >= 0L) && (currentRxBytes >= 0L)) {
+                    if ((timeDelta > 0f) && (lastRxBytes >= 0L) && (currentRxBytes >= 0L) &&
+                        (lastTxBytes >= 0L) && (currentTxBytes >= 0L)
+                    ) {
                         val rxKB = ((currentRxBytes - lastRxBytes).coerceAtLeast(0L) / timeDelta) / 1024f
                         val txKB = ((currentTxBytes - lastTxBytes).coerceAtLeast(0L) / timeDelta) / 1024f
 

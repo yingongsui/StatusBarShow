@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.ManagedActivityResultLauncher
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -78,7 +80,7 @@ fun SettingsScreen() {
     val dividerColor = Color.Gray.copy(alpha = 0.3f)
 
     val appVersion = remember(context) {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "3.3.0"
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "3.4.0"
     }
 
     var showDialog by remember { mutableStateOf(value = false) }
@@ -163,7 +165,7 @@ fun SettingsScreen() {
                 HorizontalDivider(color = dividerColor)
                 OptionSwatchRow(
                     icon = Icons.Default.OpenWith,
-                    title = "FW Size",
+                    title = "FWindow Size",
                     contents = fwSizeOptions,
                     selectedIndex = floatingSizeIndex.intValue,
                 ) { sizeIdx ->
@@ -197,8 +199,8 @@ fun SettingsScreen() {
                     context = context,
                     prefs = prefs,
                     icon = Icons.Default.DeveloperBoard,
-                    monitorTitle = "CPU Memory Monitor",
-                    monitorSubtitle = "CPU/Memory Monitor and Notification",
+                    monitorTitle = "CPU/MEM Monitor",
+                    monitorSubtitle = "CPU/MEM Monitor and Notification",
                     floatingTitle = "CPU/MEM Floating Window",
                     serviceClass = CPUMEMNotiService::class.java,
                     notiPrefKey = "CMNotiState",
@@ -258,13 +260,10 @@ fun SettingsScreen() {
                         val nowDefault = MyFunction.isDefaultBrowser(context)
                         isDefaultBrowser = nowDefault
                         if (!nowDefault) {
-                            runCatching {
-                                defaultBrowserLauncher.launch(MyFunction.createDefaultBrowserRequestIntent(context))
-                            }.onFailure {
-                                runCatching {
-                                    defaultBrowserLauncher.launch(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
-                                }
-                            }
+                            launchBrowserIntent(
+                                defaultBrowserLauncher,
+                                MyFunction.createDefaultBrowserRequestIntent(context),
+                            )
                         }
                     } else {
                         isDefaultBrowser = false
@@ -282,13 +281,7 @@ fun SettingsScreen() {
                                 } else {
                                     MyFunction.createDefaultBrowserRequestIntent(context)
                                 }
-                                runCatching {
-                                    defaultBrowserLauncher.launch(targetIntent)
-                                }.onFailure {
-                                    runCatching {
-                                        defaultBrowserLauncher.launch(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
-                                    }
-                                }
+                                launchBrowserIntent(defaultBrowserLauncher, targetIntent)
                             },
                     ) {
                         SettingItem(
@@ -332,6 +325,20 @@ fun SettingsScreen() {
                     context.startActivity(Intent(Intent.ACTION_VIEW, githubUri))
                 }
             }
+        }
+    }
+}
+
+private fun launchBrowserIntent(
+    launcher: ManagedActivityResultLauncher<Intent, ActivityResult>,
+    primary: Intent,
+) {
+    try {
+        launcher.launch(primary)
+    } catch (_: Exception) {
+        try {
+            launcher.launch(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        } catch (_: Exception) {
         }
     }
 }
